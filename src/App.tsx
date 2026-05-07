@@ -12,11 +12,11 @@ import {
 
 // --- Constants ---
 const GRID_SIZE = 8;
-const INITIAL_TIME = 120; // Base time for level 1
+const INITIAL_TIME = 180; // More generous base time
 const INITIAL_BOOSTER_COUNT = 3;
 
-// Helper to get time based on level
-const getTimeForLevel = (l: number) => 90 + l * 30;
+// Helper to get time based on level - add 30s per level
+const getTimeForLevel = (l: number) => 60 + l * 30;
 
 type CandyType = 'heart' | 'square' | 'circle' | 'star' | 'triangle' | 'orange';
 type ToolType = 'plane' | 'hammer' | 'bomb' | null;
@@ -132,7 +132,12 @@ export default function App() {
   const [mathQuestion, setMathQuestion] = useState<MathQuestion | null>(null);
   const [userMathAnswer, setUserMathAnswer] = useState('');
   const [levelComplete, setLevelComplete] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [isGameStarted, setIsGameStarted] = useState(false);
   
+  const [mathWrongAttempts, setMathWrongAttempts] = useState(0);
+  const [mathError, setMathError] = useState(false);
+
   // Boosters
   const [boosters, setBoosters] = useState({
     plane: INITIAL_BOOSTER_COUNT,
@@ -148,18 +153,18 @@ export default function App() {
 
   // Timer
   useEffect(() => {
-    if (timeLeft > 0 && !gameOver && !showMathQuiz && !levelComplete) {
+    if (timeLeft > 0 && !gameOver && !showMathQuiz && !levelComplete && isGameStarted) {
       const timer = setInterval(() => {
         setTimeLeft(prev => prev - 1);
       }, 1000);
       return () => clearInterval(timer);
-    } else if (timeLeft === 0 && !gameOver && !levelComplete) {
+    } else if (timeLeft === 0 && !gameOver && !levelComplete && isGameStarted) {
       setGameOver(true);
     }
-  }, [timeLeft, gameOver, showMathQuiz, levelComplete]);
+  }, [timeLeft, gameOver, showMathQuiz, levelComplete, isGameStarted]);
 
-  // Target Score per Level
-  const targetScore = level * 1000;
+  // Target Score per Level - even more accessible
+  const targetScore = 100 + level * 50;
 
   useEffect(() => {
     if (score >= targetScore && !levelComplete) {
@@ -198,62 +203,119 @@ export default function App() {
     return matches;
   }, []);
 
-  const processGrid = useCallback(async (initialGrid?: (Candy | null)[][]) => {
-    let currentGrid = [...(initialGrid || grid).map(row => [...row])];
-    let hasChanges = true;
-
-    while (hasChanges) {
-      const matches = checkMatches(currentGrid);
-      if (matches.length === 0) {
-        hasChanges = false;
-        break;
-      }
-
-      const uniqueMatches = Array.from(new Set(matches.map(m => `${m.r},${m.c}`)))
-        .map(s => {
-          const [r, c] = (s as string).split(',').map(Number);
-          return { r, c };
-        });
-
-      setScore(prev => prev + uniqueMatches.length * 10);
-      uniqueMatches.forEach(({ r, c }) => { currentGrid[r][c] = null; });
-      setGrid([...currentGrid]);
-      await new Promise(resolve => setTimeout(resolve, 300));
-
-      // Gravity
+  // Reshuffle if no moves are possible
+  const checkPossibleMoves = useCallback((currentGrid: (Candy | null)[][]) => {
+    for (let r = 0; r < GRID_SIZE; r++) {
       for (let c = 0; c < GRID_SIZE; c++) {
-        let emptySpot = GRID_SIZE - 1;
-        for (let r = GRID_SIZE - 1; r >= 0; r--) {
-          if (currentGrid[r][c] !== null) {
-            if (r !== emptySpot) {
-              currentGrid[emptySpot][c] = currentGrid[r][c];
-              currentGrid[r][c] = null;
-            }
-            emptySpot--;
-          }
+        if (!currentGrid[r][c]) continue;
+        
+        // Try swap with right
+        if (c < GRID_SIZE - 1) {
+          const tempGrid = currentGrid.map(row => [...row]);
+          const temp = tempGrid[r][c];
+          tempGrid[r][c] = tempGrid[r][c+1];
+          tempGrid[r][c+1] = temp;
+          if (checkMatches(tempGrid).length > 0) return true;
+        }
+        
+        // Try swap with down
+        if (r < GRID_SIZE - 1) {
+          const tempGrid = currentGrid.map(row => [...row]);
+          const temp = tempGrid[r][c];
+          tempGrid[r][c] = tempGrid[r+1][c];
+          tempGrid[r+1][c] = temp;
+          if (checkMatches(tempGrid).length > 0) return true;
         }
       }
-      setGrid([...currentGrid]);
-      await new Promise(resolve => setTimeout(resolve, 200));
-
-      // Refill
-      for (let c = 0; c < GRID_SIZE; c++) {
-        for (let r = 0; r < GRID_SIZE; r++) {
-          if (currentGrid[r][c] === null) {
-            currentGrid[r][c] = createCandy(undefined, level);
-          }
-        }
-      }
-      setGrid([...currentGrid]);
-      await new Promise(resolve => setTimeout(resolve, 300));
     }
-    setIsProcessing(false);
-  }, [grid, checkMatches, level]);
+    return false;
+  }, [checkMatches]);
+
+  const processGrid = useCallback(async (initialGrid?: (Candy | null)[][]) => {
+    setIsProcessing(true);
+    let currentGrid = [...(initialGrid || grid).map(row => [...row])];
+    let iterations = 0;
+
+    try {
+      let hasMatches = true;
+      while (hasMatches && iterations < 15) {
+        iterations++;
+        const matches = checkMatches(currentGrid);
+        
+        if (matches.length === 0) {
+          hasMatches = false;
+          break;
+        }
+
+        const uniqueMatches = Array.from(new Set(matches.map(m => `${m.r},${m.c}`)))
+          .map(s => {
+            const [r, c] = (s as string).split(',').map(Number);
+            return { r, c };
+          });
+
+        setScore(prev => prev + uniqueMatches.length);
+        
+        // Clear and refill at once for "langsung muncul kembali" feel
+        uniqueMatches.forEach(({ r, c }) => { 
+          currentGrid[r][c] = createCandy(undefined, level); 
+        });
+        
+        setGrid([...currentGrid]);
+        await new Promise(resolve => setTimeout(resolve, 300));
+      }
+
+      // Final check for moves
+      if (!checkPossibleMoves(currentGrid)) {
+        console.log("No more moves! Reshuffling...");
+        setGrid(generateInitialGrid(level));
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setIsProcessing(false);
+    }
+  }, [grid, checkMatches, level, checkPossibleMoves]);
+
+  useEffect(() => {
+    if (isGameStarted && !isProcessing) {
+      processGrid();
+    }
+  }, [isGameStarted, processGrid]);
+
+  const executeSwap = async (r1: number, c1: number, r2: number, c2: number) => {
+    if (isProcessing) return;
+    setIsProcessing(true);
+    const currentGrid = [...grid.map(row => [...row])];
+    
+    // Check if either is frozen
+    if (currentGrid[r1][c1]?.isFrozen || currentGrid[r2][c2]?.isFrozen) {
+      setIsProcessing(false);
+      return;
+    }
+
+    const swapGrid = [...currentGrid.map(row => [...row])];
+    const temp = swapGrid[r1][c1];
+    swapGrid[r1][c1] = swapGrid[r2][c2];
+    swapGrid[r2][c2] = temp;
+    
+    setGrid(swapGrid);
+
+    const matches = checkMatches(swapGrid);
+    if (matches.length > 0) {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      processGrid(swapGrid);
+    } else {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      // Swap back
+      setGrid(currentGrid);
+      setIsProcessing(false);
+    }
+  };
 
   const handleCandyClick = async (r: number, c: number) => {
-    if (isProcessing || gameOver || showMathQuiz) return;
+    if (isProcessing || gameOver || showMathQuiz || !isGameStarted) return;
 
-    // Use Boosters
+    // Use Boosters - Only click for boosters
     if (activeTool) {
       if (boosters[activeTool] <= 0) {
         setActiveTool(null);
@@ -261,67 +323,95 @@ export default function App() {
       }
 
       setIsProcessing(true);
-      const newGrid = [...grid.map(row => [...row])];
+      setBoosters(prev => ({ ...prev, [activeTool!]: prev[activeTool!] - 1 }));
+      const activeToolType = activeTool;
+      setActiveTool(null);
 
-      if (activeTool === 'hammer') {
-        newGrid[r][c] = null;
-      } else if (activeTool === 'bomb') {
+      // Step 1: CLEAR affected area
+      let clearingGrid = [...grid.map(row => [...row])];
+      const targetCandy = clearingGrid[r][c];
+      const affectedCells: {r: number, c: number}[] = [];
+
+      if (activeToolType === 'hammer') {
+        // Hammer: clears horizontal row (sebaris saja sejajar)
+        for (let j = 0; j < GRID_SIZE; j++) {
+          affectedCells.push({ r, c: j });
+        }
+      } else if (activeToolType === 'bomb') {
+        // Bomb radius: 1 (sekelilingnya saja)
         for (let i = r - 1; i <= r + 1; i++) {
           for (let j = c - 1; j <= c + 1; j++) {
             if (i >= 0 && i < GRID_SIZE && j >= 0 && j < GRID_SIZE) {
-              newGrid[i][j] = null;
+              affectedCells.push({ r: i, c: j });
             }
           }
         }
-      } else if (activeTool === 'plane') {
-        // Plane effect: just pop the target
-        newGrid[r][c] = null;
+      } else if (activeToolType === 'plane') {
+        // Plane: same type (sama bentuk dan warnanya)
+        if (targetCandy) {
+          const targetType = targetCandy.type;
+          for (let i = 0; i < GRID_SIZE; i++) {
+            for (let j = 0; j < GRID_SIZE; j++) {
+              if (clearingGrid[i][j]?.type === targetType) {
+                affectedCells.push({ r: i, c: j });
+              }
+            }
+          }
+        }
       }
 
-      setBoosters(prev => ({ ...prev, [activeTool!]: prev[activeTool!] - 1 }));
-      setActiveTool(null);
-      setGrid(newGrid);
-      await new Promise(resolve => setTimeout(resolve, 300));
-      processGrid(newGrid);
+      // Apply clear
+      setScore(prev => prev + affectedCells.length);
+      affectedCells.forEach(cell => {
+        clearingGrid[cell.r][cell.c] = null;
+      });
+      setGrid(clearingGrid);
+      
+      // Wait for "menghilang" effect
+      await new Promise(resolve => setTimeout(resolve, 350));
+
+      // Step 2: REFILL immediately
+      let refillingGrid = [...clearingGrid.map(row => [...row])];
+      affectedCells.forEach(cell => {
+        refillingGrid[cell.r][cell.c] = createCandy(undefined, level);
+      });
+      setGrid(refillingGrid);
+
+      // Wait for "muncul" effect
+      await new Promise(resolve => setTimeout(resolve, 350));
+      
+      setIsProcessing(false);
       return;
     }
 
-    // Normal Swap
+    // Two-click selection/swap
     if (!selected) {
+      if (grid[r][c]?.isFrozen) {
+        setSelected({ r, c });
+        setTimeout(() => setSelected(null), 500); 
+        return;
+      }
       setSelected({ r, c });
       return;
     }
 
+    // Cancel selection if clicking the same candy
+    if (selected.r === r && selected.c === c) {
+      setSelected(null);
+      return;
+    }
+
     const isAdjacent = (Math.abs(selected.r - r) === 1 && selected.c === c) || (Math.abs(selected.c - c) === 1 && selected.r === r);
+    
     if (!isAdjacent) {
       setSelected({ r, c });
       return;
     }
 
-    // Frozen candies can sparingly be swapped if level is high, but usually blocked
-    if (grid[r][c]?.isFrozen || grid[selected.r][selected.c]?.isFrozen) {
-      setSelected(null);
-      return;
-    }
-
-    setIsProcessing(true);
-    const newGrid = [...grid.map(row => [...row])];
-    const temp = newGrid[r][c];
-    newGrid[r][c] = newGrid[selected.r][selected.c];
-    newGrid[selected.r][selected.c] = temp;
-    
-    setGrid(newGrid);
+    const r1 = selected.r;
+    const c1 = selected.c;
     setSelected(null);
-
-    const matches = checkMatches(newGrid);
-    if (matches.length > 0) {
-      await new Promise(resolve => setTimeout(resolve, 300));
-      processGrid(newGrid);
-    } else {
-      await new Promise(resolve => setTimeout(resolve, 300));
-      setGrid([...grid.map(row => [...row])]);
-      setIsProcessing(false);
-    }
+    executeSwap(r1, c1, r, c);
   };
 
   const handleLevelComplete = () => {
@@ -336,18 +426,52 @@ export default function App() {
       setLevel(nextLevel);
       setGrid(generateInitialGrid(nextLevel));
       setTimeLeft(getTimeForLevel(nextLevel));
+      setBoosters({ 
+        plane: INITIAL_BOOSTER_COUNT, 
+        hammer: INITIAL_BOOSTER_COUNT, 
+        bomb: INITIAL_BOOSTER_COUNT 
+      });
       setScore(0);
       setShowMathQuiz(false);
       setLevelComplete(false);
       setUserMathAnswer('');
       setIsProcessing(false);
+      setIsGameStarted(false);
+      setMathWrongAttempts(0);
+      setMathError(false);
     } else {
-      // Fail - keep trying or give penalty?
-      alert('Wrong answer! Try again.');
+      // Fail
+      const newAttempts = mathWrongAttempts + 1;
+      if (newAttempts >= 2) {
+        // Demote level if possible
+        const prevLevel = Math.max(1, level - 1);
+        setLevel(prevLevel);
+        setGrid(generateInitialGrid(prevLevel));
+        setTimeLeft(getTimeForLevel(prevLevel));
+        setBoosters({ 
+          plane: INITIAL_BOOSTER_COUNT, 
+          hammer: INITIAL_BOOSTER_COUNT, 
+          bomb: INITIAL_BOOSTER_COUNT 
+        });
+        setScore(0);
+        setShowMathQuiz(false);
+        setLevelComplete(false);
+        setUserMathAnswer('');
+        setIsProcessing(false);
+        setIsGameStarted(false);
+        setMathWrongAttempts(0);
+        setMathError(false);
+      } else {
+        setMathWrongAttempts(newAttempts);
+        setMathError(true);
+        setMathQuestion(generateMathQuestion());
+        setUserMathAnswer('');
+        setTimeout(() => setMathError(false), 2000);
+      }
     }
   };
 
-  const resetGame = () => {
+   const resetGame = () => {
     setGrid(generateInitialGrid(1));
     setScore(0);
     setLevel(1);
@@ -357,67 +481,118 @@ export default function App() {
     setShowMathQuiz(false);
     setBoosters({ plane: INITIAL_BOOSTER_COUNT, hammer: INITIAL_BOOSTER_COUNT, bomb: INITIAL_BOOSTER_COUNT });
     setSelected(null);
+    setIsGameStarted(false);
   };
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center p-4 font-sans overflow-hidden">
+    <div 
+      className="min-h-screen flex flex-col items-center justify-center p-4 font-sans overflow-hidden select-none touch-none"
+      onContextMenu={(e) => e.preventDefault()}
+    >
       
+      {!isGameStarted && !gameOver && (
+        <motion.div 
+          initial={{ opacity: 0 }} animate={{ opacity: 1 }}
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 backdrop-blur-md px-4"
+        >
+          <div className="bg-white/90 p-8 rounded-[40px] text-center shadow-2xl border-4 border-white max-w-sm w-full">
+            <motion.div
+              animate={{ rotate: [0, 10, -10, 0] }}
+              transition={{ repeat: Infinity, duration: 2 }}
+            >
+              <Trophy className="w-16 h-16 text-yellow-500 mx-auto mb-4" />
+            </motion.div>
+            <h1 className="text-4xl font-black text-slate-800 mb-1 leading-tight">LEVEL {level}</h1>
+            <p className="text-slate-500 mb-6 font-medium text-lg uppercase tracking-widest">Siap Bermain?</p>
+            
+            <div className="bg-slate-100 rounded-3xl p-4 mb-8 space-y-2">
+              <div className="flex justify-between items-center text-slate-600 font-bold px-2">
+                <span>Target Skor:</span>
+                <span className="text-indigo-600 text-xl font-black">{targetScore}</span>
+              </div>
+              <div className="flex justify-between items-center text-slate-600 font-bold px-2">
+                <span>Waktu:</span>
+                <span className="text-indigo-600 text-xl font-black">{Math.floor(timeLeft / 60)}:{(timeLeft % 60).toString().padStart(2, '0')}</span>
+              </div>
+            </div>
+
+            <button 
+              onClick={() => setIsGameStarted(true)}
+              className="w-full bg-indigo-600 text-white font-black py-5 px-12 rounded-full text-2xl hover:bg-indigo-500 transition-all hover:scale-105 active:scale-95 shadow-[0_10px_0_rgb(49,46,129)] mb-2"
+            >
+              MULAI
+            </button>
+          </div>
+        </motion.div>
+      )}
       {/* Top HUD */}
-      <div className="w-full max-w-xl mb-6 grid grid-cols-3 gap-4 items-center bg-white/10 backdrop-blur-md p-4 rounded-3xl border border-white/20 shadow-2xl">
+      <div className="w-full max-w-xl mb-3 grid grid-cols-3 gap-1 items-center bg-white/10 backdrop-blur-md p-2 rounded-2xl border border-white/20 shadow-xl">
         <div className="flex flex-col items-center">
-          <Trophy className="w-6 h-6 text-yellow-400 mb-1" />
-          <span className="text-xs uppercase font-black text-white/60">Score</span>
-          <span className="text-xl font-mono font-bold text-white">{score}</span>
+          <Trophy className="w-4 h-4 text-yellow-400 mb-0.5" />
+          <span className="text-[8px] uppercase font-black text-white/50">Score</span>
+          <span className="text-sm sm:text-lg font-mono font-bold text-white">{score}</span>
         </div>
         
-        <div className="flex flex-col items-center bg-white/5 py-2 px-6 rounded-2xl border border-white/10 shadow-inner">
-          <Timer className="w-6 h-6 text-cyan-400 mb-1" />
-          <span className="text-xs uppercase font-black text-white/60">Level {level}</span>
-          <span className={`text-2xl font-mono font-black ${timeLeft < 20 ? 'text-red-500 animate-pulse' : 'text-cyan-400'}`}>
+        <div className="flex flex-col items-center bg-white/5 py-1 px-2 rounded-xl border border-white/10 shadow-inner">
+          <Timer className="w-4 h-4 text-cyan-400 mb-0.5" />
+          <span className="text-[8px] uppercase font-black text-white/50">Lvl {level}</span>
+          <span className={`text-sm sm:text-xl font-mono font-black ${timeLeft < 20 ? 'text-red-500 animate-pulse' : 'text-cyan-400'}`}>
             {Math.floor(timeLeft / 60).toString().padStart(2, '0')}:{(timeLeft % 60).toString().padStart(2, '0')}
           </span>
         </div>
 
         <div className="flex flex-col items-center">
-          <Settings className="w-6 h-6 text-purple-400 mb-1" />
-          <span className="text-xs uppercase font-black text-white/60">Target</span>
-          <span className="text-xl font-mono font-bold text-white">{targetScore}</span>
+          <button onClick={() => setShowSettings(true)} className="group">
+            <Settings className="w-4 h-4 text-purple-400 mb-0.5 group-hover:rotate-90 transition-transform duration-500" />
+          </button>
+          <span className="text-[8px] uppercase font-black text-white/50">Target</span>
+          <span className="text-sm sm:text-lg font-mono font-bold text-white">{targetScore}</span>
         </div>
       </div>
 
       {/* Game Board Container */}
-      <div className="relative bg-white/5 p-4 rounded-[40px] shadow-[0_0_80px_rgba(0,0,0,0.5)] border-4 border-white/20 backdrop-blur-xl group">
+      <div 
+        className="relative bg-white/5 p-1 rounded-[24px] shadow-2xl border border-white/20 touch-none mb-4"
+      >
         <div 
-          className="grid gap-2"
+          className="grid gap-0.5 sm:gap-1"
           style={{ 
             gridTemplateColumns: `repeat(${GRID_SIZE}, 1fr)`,
-            width: 'min(90vw, 500px)',
-            height: 'min(90vw, 500px)'
+            width: 'min(92vw, 85vh, 420px)',
+            height: 'min(92vw, 85vh, 420px)',
+            touchAction: 'none'
           }}
         >
           {grid.map((row, r) => 
             row.map((candy, c) => (
               <div 
                 key={`${r}-${c}`}
+                data-cell
+                data-row={r}
+                data-col={c}
+                onClick={() => handleCandyClick(r, c)}
                 className={`
                   relative aspect-square rounded-2xl flex items-center justify-center cursor-pointer transition-all duration-300
                   ${selected?.r === r && selected?.c === c ? 'bg-white/20 scale-110 z-10 shadow-[0_0_20px_rgba(255,255,255,0.4)] ring-4 ring-white/50' : 'bg-black/20 hover:bg-white/10'}
                   ${activeTool ? 'cursor-crosshair ring-2 ring-purple-500 ring-dashed' : ''}
                   ${candy?.isFrozen ? 'frozen' : ''}
                 `}
-                onClick={() => handleCandyClick(r, c)}
               >
                 <AnimatePresence mode="popLayout">
                   {candy && (
-                    <motion.div
-                      key={candy.id}
-                      initial={{ scale: 0, rotate: -45, opacity: 0 }}
-                      animate={{ scale: 1.1, rotate: 0, opacity: 1 }}
-                      exit={{ scale: 1.8, opacity: 0, filter: 'brightness(2)' }}
-                      transition={{ type: 'spring', stiffness: 400, damping: 15 }}
-                      layout
-                      className="w-full h-full flex items-center justify-center"
-                    >
+                      <motion.div
+                        key={candy.id}
+                        initial={{ scale: 0, opacity: 0 }}
+                        animate={{ 
+                          scale: 1, 
+                          opacity: 1,
+                          x: selected?.r === r && selected?.c === c && grid[r][c]?.isFrozen ? [0, -4, 4, -4, 4, 0] : 0
+                        }}
+                        exit={{ scale: 1.5, opacity: 0 }}
+                        transition={{ type: 'spring', stiffness: 500, damping: 30 }}
+                        layout
+                        className="w-full h-full flex items-center justify-center pointer-events-none"
+                      >
                       <div className={`candy-shape ${candy.className}`} />
                     </motion.div>
                   )}
@@ -440,7 +615,7 @@ export default function App() {
                 <p className="text-white/80 mb-8 font-medium">Solve the challenge to proceed</p>
                 <button
                   onClick={handleLevelComplete}
-                  className="bg-white text-indigo-700 font-black py-4 px-12 rounded-full text-xl shadow-xl hover:scale-110 transition-transform active:scale-95"
+                  className="bg-white text-indigo-700 font-black py-4 px-12 rounded-full text-xl shadow-xl hover:scale-110 transition-transform active:scale-95 animate-bounce"
                 >
                   NEXT
                 </button>
@@ -476,23 +651,56 @@ export default function App() {
               initial={{ opacity: 0 }} animate={{ opacity: 1 }}
               className="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 backdrop-blur-2xl px-4"
             >
-              <div className="bg-white p-10 rounded-[50px] w-full max-w-md text-center shadow-[0_0_100px_rgba(255,255,255,0.2)]">
-                <span className="text-indigo-600 font-black text-sm uppercase tracking-[4px] mb-4 block">Math Challenge</span>
-                <h2 className="text-5xl font-black text-slate-800 mb-8 font-mono">{mathQuestion?.question}</h2>
+              <div className="bg-white p-6 sm:p-10 rounded-[32px] sm:rounded-[50px] w-full max-w-md text-center shadow-[0_0_100px_rgba(255,255,255,0.2)]">
+                <span className="text-indigo-600 font-black text-xs sm:text-sm uppercase tracking-[2px] sm:tracking-[4px] mb-4 block">Math Challenge</span>
+                <h2 className="text-3xl sm:text-5xl font-black text-slate-800 mb-6 sm:mb-8 font-mono">{mathQuestion?.question}</h2>
+                {mathError && (
+                  <motion.p 
+                    initial={{ scale: 0.5, opacity: 0 }} 
+                    animate={{ scale: 1, opacity: 1 }} 
+                    className="text-red-500 font-black mb-4 text-xl"
+                  >
+                    SALAH! Coba lagi.
+                  </motion.p>
+                )}
                 <input 
                   type="number"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   value={userMathAnswer}
                   onChange={(e) => setUserMathAnswer(e.target.value)}
-                  placeholder="Enter answer..."
-                  className="w-full bg-slate-100 border-4 border-slate-200 rounded-3xl p-6 text-4xl font-mono font-black text-center mb-8 focus:border-indigo-500 outline-none transition-colors"
+                  placeholder="..."
+                  className="w-full bg-slate-100 border-2 sm:border-4 border-slate-200 rounded-2xl sm:rounded-3xl p-4 sm:p-6 text-2xl sm:text-4xl font-mono font-black text-center text-black mb-6 sm:mb-8 focus:border-indigo-500 outline-none transition-colors"
                   onKeyDown={(e) => e.key === 'Enter' && checkMathAnswer()}
                   autoFocus
                 />
                 <button 
                   onClick={checkMathAnswer}
-                  className="w-full bg-indigo-600 py-6 px-8 rounded-full text-white font-black text-2xl shadow-xl shadow-indigo-200 hover:bg-indigo-700 active:scale-95 transition-all"
+                  className="w-full bg-indigo-600 py-4 sm:py-6 px-4 sm:px-8 rounded-full text-white font-black text-xl sm:text-2xl shadow-xl shadow-indigo-200 hover:bg-indigo-700 active:scale-95 transition-all"
                 >
                   SUBMIT
+                </button>
+              </div>
+            </motion.div>
+          )}
+
+          {showSettings && (
+            <motion.div 
+              initial={{ opacity: 0 }} animate={{ opacity: 1 }}
+              className="fixed inset-0 z-[110] flex items-center justify-center bg-black/80 backdrop-blur-xl px-4"
+            >
+              <div className="bg-white p-10 rounded-[50px] w-full max-w-sm text-center">
+                <h2 className="text-3xl font-black text-slate-800 mb-6">PENGATURAN</h2>
+                <div className="space-y-4 mb-8">
+                  <p className="text-slate-500 font-medium">Suara: Aktif</p>
+                  <p className="text-slate-500 font-medium">Bantuan: Aktif</p>
+                  <p className="text-slate-500 font-medium">Tingkat Kesulitan: Normal</p>
+                </div>
+                <button 
+                  onClick={() => setShowSettings(false)}
+                  className="w-full bg-slate-800 py-4 rounded-full text-white font-black text-xl hover:bg-slate-700 transition-colors"
+                >
+                  TUTUP
                 </button>
               </div>
             </motion.div>
@@ -501,44 +709,44 @@ export default function App() {
       </div>
 
       {/* Bottom Tools / Boosters */}
-      <div className="mt-8 flex gap-6">
+      <div className="mt-4 sm:mt-8 flex gap-4 sm:gap-6">
         <div className="flex flex-col items-center">
           <button 
             onClick={() => setActiveTool(activeTool === 'hammer' ? null : 'hammer')}
             className={`
-              w-16 h-16 rounded-3xl flex items-center justify-center border-4 transition-all
-              ${activeTool === 'hammer' ? 'bg-purple-600 border-white scale-125 shadow-2xl' : 'bg-white/10 border-white/20 hover:bg-white/20'}
+              w-12 h-12 sm:w-16 sm:h-16 rounded-2xl sm:rounded-3xl flex items-center justify-center border-2 sm:border-4 transition-all
+              ${activeTool === 'hammer' ? 'bg-purple-600 border-white scale-110 sm:scale-125 shadow-2xl' : 'bg-white/10 border-white/20 hover:bg-white/20'}
             `}
           >
-            <Hammer className={`w-8 h-8 ${activeTool === 'hammer' ? 'text-white' : 'text-purple-400'}`} />
+            <Hammer className={`w-6 h-6 sm:w-8 sm:h-8 ${activeTool === 'hammer' ? 'text-white' : 'text-purple-400'}`} />
           </button>
-          <span className="mt-2 text-xs font-black text-white/50 uppercase tracking-widest">{boosters.hammer}</span>
+          <span className="mt-2 text-[10px] sm:text-xs font-black text-white/50 uppercase tracking-widest">{boosters.hammer}</span>
         </div>
 
         <div className="flex flex-col items-center">
           <button 
             onClick={() => setActiveTool(activeTool === 'plane' ? null : 'plane')}
             className={`
-              w-16 h-16 rounded-3xl flex items-center justify-center border-4 transition-all
-              ${activeTool === 'plane' ? 'bg-cyan-600 border-white scale-125 shadow-2xl' : 'bg-white/10 border-white/20 hover:bg-white/20'}
+              w-12 h-12 sm:w-16 sm:h-16 rounded-2xl sm:rounded-3xl flex items-center justify-center border-2 sm:border-4 transition-all
+              ${activeTool === 'plane' ? 'bg-cyan-600 border-white scale-110 sm:scale-125 shadow-2xl' : 'bg-white/10 border-white/20 hover:bg-white/20'}
             `}
           >
-            <Plane className={`w-8 h-8 ${activeTool === 'plane' ? 'text-white' : 'text-cyan-400'}`} />
+            <Plane className={`w-6 h-6 sm:w-8 sm:h-8 ${activeTool === 'plane' ? 'text-white' : 'text-cyan-400'}`} />
           </button>
-          <span className="mt-2 text-xs font-black text-white/50 uppercase tracking-widest">{boosters.plane}</span>
+          <span className="mt-2 text-[10px] sm:text-xs font-black text-white/50 uppercase tracking-widest">{boosters.plane}</span>
         </div>
 
         <div className="flex flex-col items-center">
           <button 
             onClick={() => setActiveTool(activeTool === 'bomb' ? null : 'bomb')}
             className={`
-              w-16 h-16 rounded-3xl flex items-center justify-center border-4 transition-all
-              ${activeTool === 'bomb' ? 'bg-red-600 border-white scale-125 shadow-2xl' : 'bg-white/10 border-white/20 hover:bg-white/20'}
+              w-12 h-12 sm:w-16 sm:h-16 rounded-2xl sm:rounded-3xl flex items-center justify-center border-2 sm:border-4 transition-all
+              ${activeTool === 'bomb' ? 'bg-red-600 border-white scale-110 sm:scale-125 shadow-2xl' : 'bg-white/10 border-white/20 hover:bg-white/20'}
             `}
           >
-            <Bomb className={`w-8 h-8 ${activeTool === 'bomb' ? 'text-white' : 'text-red-400'}`} />
+            <Bomb className={`w-6 h-6 sm:w-8 sm:h-8 ${activeTool === 'bomb' ? 'text-white' : 'text-red-400'}`} />
           </button>
-          <span className="mt-2 text-xs font-black text-white/50 uppercase tracking-widest">{boosters.bomb}</span>
+          <span className="mt-2 text-[10px] sm:text-xs font-black text-white/50 uppercase tracking-widest">{boosters.bomb}</span>
         </div>
       </div>
     </div>
